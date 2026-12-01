@@ -589,7 +589,8 @@ def stream_dbf_fast(
                 chunk_raw, dtype=dtype, count=chunk_n
             )
             records = records[records["_deleted"] != b"*"]  # skip deleted rows
-            chunk_n = len(records)
+            if len(records) == 0:
+                continue
 
             data = {}
             for fld in schema.fields:

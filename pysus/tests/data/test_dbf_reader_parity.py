@@ -24,11 +24,14 @@ files are needed.
 
 from __future__ import annotations
 
+import asyncio
 import struct
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from dbfread import DBF
+from pysus.api.extensions import DBF as PySUSDBF
 from pysus.data import dbf_reader
 
 # ───────────────────────── fixture writer ─────────────────────────
@@ -242,3 +245,34 @@ def test_columns_subset_case_insensitive(tmp_path):
     df = dbf_reader.read_dbf_fast(p, columns=["diag"])
     assert list(df.columns) == ["DIAG"]
     assert list(df["DIAG"]) == ["G200"]
+
+
+@pytest.mark.parametrize("deleted", [{0, 1}, {2, 3}])
+def test_stream_skips_all_deleted_chunk(tmp_path, deleted):
+    """Skip all-deleted chunks instead of yielding empty float64 frames."""
+    fields = [("UF", 2), ("CID", 4)]
+    records = [["SP", "A001"], ["RJ", "B002"], ["MG", "C003"], ["BA", "D004"]]
+    p = make_dbf(tmp_path / "alldel.dbf", fields, records, deleted=deleted)
+
+    chunks = list(dbf_reader.stream_dbf_fast(p, chunk_size=2))
+    assert len(chunks) == 1
+    assert len(chunks[0]) == 2
+
+    out = tmp_path / "alldel.parquet"
+    dbf_file = PySUSDBF(path=Path(p), type="DBF")
+    asyncio.run(dbf_file._to_parquet_fast(out, chunk_size=2, callback=None))
+
+    df = pd.read_parquet(out)
+    expected = dbf_reader.read_dbf_fast(p)
+    pd.testing.assert_frame_equal(df, expected)
+
+
+def test_stream_all_records_deleted_yields_nothing(tmp_path):
+    """A DBF where every record is deleted yields no chunks."""
+    p = make_dbf(
+        tmp_path / "onlydel.dbf",
+        [("UF", 2)],
+        [["SP"], ["RJ"]],
+        deleted={0, 1},
+    )
+    assert list(dbf_reader.stream_dbf_fast(p, chunk_size=2)) == []
