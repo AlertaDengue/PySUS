@@ -1,6 +1,12 @@
 Release Notes
 ---
 
+## [2.12.4](https://github.com/AlertaDengue/PySUS/compare/2.12.3...2.12.4) (2026-12-07)
+
+### Bug Fixes
+
+* **dbf:** skip all-deleted chunks in stream_dbf_fast ([#393](https://github.com/AlertaDengue/PySUS/issues/393)) ([4a5f286](https://github.com/AlertaDengue/PySUS/commit/4a5f286924b6da8b7b5a4af3a5671e5f7746c2f6))
+
 ## [2.12.3](https://github.com/AlertaDengue/PySUS/compare/2.12.2...2.12.3) (2026-11-23)
 
 ### Bug Fixes
