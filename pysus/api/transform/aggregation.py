@@ -104,11 +104,10 @@ def aggregate_by_period(
     pd.DataFrame
         Period aggregation.
     """
-    df = df.copy()
-    df["date"] = pd.to_datetime(df[date_col], format="%Y%m%d", errors="coerce")
-    df["period"] = df["date"].dt.to_period(freq)
+    dates = pd.to_datetime(df[date_col], format="%Y%m%d", errors="coerce")
+    periods = dates.dt.to_period(freq).rename("period")
 
-    return df.groupby("period")[value_col].count().reset_index()
+    return df[value_col].groupby(periods).count().reset_index()
 
 
 def _detect_uf_column(df: pd.DataFrame) -> str | None:

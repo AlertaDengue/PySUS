@@ -90,6 +90,24 @@ class TestAggregation:
         result = aggregate_by_period(df, "DT_NOTIFIC", "VALOR", freq="M")
         assert "period" in result.columns
 
+    def test_by_period_counts_original_date_column(self):
+        df = pd.DataFrame(
+            {
+                "reported": ["20240101", "20240102", "20240201", "invalid"],
+                "date": ["20240101", None, None, "20240202"],
+            }
+        )
+
+        result = aggregate_by_period(df, "reported", "date")
+
+        expected = pd.DataFrame(
+            {
+                "period": pd.period_range("2024-01", periods=2, freq="M"),
+                "date": [1, 0],
+            }
+        )
+        pd.testing.assert_frame_equal(result, expected)
+
     def test_no_uf_column(self):
         df = pd.DataFrame({"A": [1, 2]})
         try:
