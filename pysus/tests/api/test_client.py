@@ -547,6 +547,80 @@ class TestPySUSQuery:
 
         await client.__aexit__(None, None, None)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("dataset", "client_filter", "state", "year", "expected"),
+        [
+            # The state file replaces the national copy (issue #398).
+            ("sim", None, "AC", 2022, ["ftp/AC22"]),
+            ("sim", None, "ac", 2022, ["ftp/AC22"]),
+            ("sinasc", None, "AC", 2022, ["ftp/AC22"]),
+            # Each year is judged on its own: 2026 has only the national file.
+            (
+                "sim",
+                None,
+                "AC",
+                [2022, 2026],
+                ["ftp/AC22", "dadosgov/BR26"],
+            ),
+            # RJ has no file here, so the national one is still needed.
+            (
+                "sim",
+                None,
+                ["AC", "RJ"],
+                2022,
+                ["ftp/AC22", "dadosgov/BR22"],
+            ),
+            # DadosGov publishes only national files.
+            ("sim", "DadosGov", "AC", 2022, ["dadosgov/BR22"]),
+            # Without a state filter nothing is dropped.
+            ("sim", None, None, 2022, ["ftp/AC22", "dadosgov/BR22"]),
+            # Elsewhere national files are not copies of the state files.
+            ("cnes", None, "AC", 2022, ["ftp/AC22", "dadosgov/BR22"]),
+        ],
+    )
+    async def test_query_drops_national_copies(
+        self, test_db_path, dataset, client_filter, state, year, expected
+    ):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from pysus.api.ducklake.client import DuckLake
+
+        client = PySUS(db_path=test_db_path)
+        ds = MagicMock()
+        ds.name = dataset
+
+        years = year if isinstance(year, list) else [year]
+        ds.query = AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    path=f"public/data/{name}",
+                    record=SimpleNamespace(state=file_state, year=file_year),
+                )
+                for name, file_state, file_year in [
+                    ("ftp/AC22", "AC", 2022),
+                    ("dadosgov/BR22", None, 2022),
+                    ("dadosgov/BR26", None, 2026),
+                ]
+                if file_year in years
+            ]
+        )
+
+        client._ducklake = MagicMock(spec=DuckLake)
+        client._ducklake.datasets = AsyncMock(return_value=[ds])
+        client._attach_client_catalog = MagicMock()
+
+        result = await client.query(
+            dataset=dataset, client=client_filter, state=state, year=year
+        )
+
+        assert [f.path for f in result] == [
+            f"public/data/{name}" for name in expected
+        ]
+
+        await client.__aexit__(None, None, None)
+
 
 class TestDownload:
     @pytest.mark.asyncio

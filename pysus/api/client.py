@@ -29,6 +29,7 @@ from sqlalchemy.pool import NullPool
 
 from .dadosgov import DadosGovClient
 from .ducklake.client import DuckLake
+from .ducklake.models import File
 from .errors import ConnectionError, DownloadError, FormatError, ValidationError
 from .extensions import Parquet
 from .ftp import FTPClient
@@ -37,6 +38,34 @@ from .saude import SaudeClient
 
 if TYPE_CHECKING:  # pragma: no cover
     from duckdb import DuckDBPyConnection
+
+
+# Datasets whose national files (``state`` is NULL in the catalog) repeat the
+# records of the per-state files, so returning both counts them twice.
+_NATIONAL_COPY_DATASETS = frozenset({"sim", "sinasc"})
+
+
+def _drop_national_copies(
+    files: list[File],
+    state: str | list[str],
+) -> list[File]:
+    """Drop national files already covered by the requested states' files.
+
+    A national file is kept when any requested state has no file of its own
+    for that year, so it still works as a fallback.
+    """
+    wanted = {s.upper() for s in ([state] if isinstance(state, str) else state)}
+
+    covered: dict[int | None, set[str]] = {}
+    for f in files:
+        if f.record.state:
+            covered.setdefault(f.record.year, set()).add(f.record.state.upper())
+
+    return [
+        f
+        for f in files
+        if f.record.state or not wanted <= covered.get(f.record.year, set())
+    ]
 
 
 def _run_sync(coro):  # type: ignore[no-untyped-def]
@@ -704,7 +733,10 @@ class PySUS:
         group : str or list of str, optional
             Group name pattern(s) to filter by (case-insensitive ILIKE).
         state : str or list of str, optional
-            Two-letter state code(s) to filter by.
+            Two-letter state code(s) to filter by.  National files are also
+            returned, except in SIM and SINASC when every requested state
+            has its own file for the year, because there they repeat the
+            same records.
         year : int or list of int, optional
             Year(s) to filter by.
         month : int or list of int, optional
@@ -757,15 +789,21 @@ class PySUS:
                 year=year,
                 month=month,
             )
-            files.extend(ds_files)
 
-        if client:
-            prefix = f"public/data/{client.lower()}/"
-            files = [
-                f
-                for f in files
-                if str(f.path).replace("\\", "/").startswith(prefix)
-            ]
+            if client:
+                prefix = f"public/data/{client.lower()}/"
+                ds_files = [
+                    f
+                    for f in ds_files
+                    if str(f.path).replace("\\", "/").startswith(prefix)
+                ]
+
+            # After the client filter: a DadosGov-only query has no state
+            # files, and must keep returning the national one.
+            if state and ds.name.lower() in _NATIONAL_COPY_DATASETS:
+                ds_files = _drop_national_copies(ds_files, state)
+
+            files.extend(ds_files)
 
         if not as_dataframe:
             return files
