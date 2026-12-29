@@ -350,7 +350,8 @@ class SIM(Dataset):
         """
         try:
             name = filename.split(".")[0].upper()
-            if "CID9" in filename:
+            # CID-9 files (1979 to 1995) have a two-digit year: DORAC80.DBC
+            if "CID9" in filename or re.fullmatch(r"DOR[A-Z]{2}\d{2}", name):
                 group_code, state, year = name[:-4], name[-4:-2], name[-2:]
             else:
                 group_code, state, year = name[:-6], name[-6:-4], name[-4:]
