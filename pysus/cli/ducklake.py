@@ -31,7 +31,7 @@ def _list_datasets(dl) -> list:
         try:
             return await dl.datasets()
         finally:
-            await dl.close(update=False)
+            await dl.close(update_catalog=False)
 
     return _run_sync(_fetch())
 
@@ -126,7 +126,7 @@ def download(
     import pathlib
 
     from pysus import CACHEPATH
-    from pysus.api.client import _run_sync
+    from pysus.api.client import _drop_national_copies, _run_sync
 
     out_dir = pathlib.Path(output) if output else CACHEPATH / "downloads"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -145,6 +145,7 @@ def download(
 
     async def _do_download():
         files = await target.query(group=group, state=state, year=year)
+        files = _drop_national_copies(target.name, files, state)
         if not files:
             typer.echo("No files match the given filters.")
             raise typer.Exit(code=0)
@@ -152,7 +153,7 @@ def download(
         typer.echo(f"Downloading {len(files)} file(s) to {out_dir}...")
         for f in files:
             typer.echo(f"  {f.path}")
-            await target.download(f, out_dir)
+            await dl.download(f, out_dir / f.path.name)
 
         typer.echo(f"\nDone. Files saved to {out_dir}")
 

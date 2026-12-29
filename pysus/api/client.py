@@ -46,14 +46,19 @@ _NATIONAL_COPY_DATASETS = frozenset({"sim", "sinasc"})
 
 
 def _drop_national_copies(
+    dataset: str,
     files: list[File],
-    state: str | list[str],
+    state: str | list[str] | None,
 ) -> list[File]:
     """Drop national files already covered by the requested states' files.
 
-    A national file is kept when any requested state has no file of its own
-    for that year, so it still works as a fallback.
+    Only SIM and SINASC are affected.  A national file is kept when any
+    requested state has no file of its own for that year, so it still works
+    as a fallback.
     """
+    if not state or dataset.lower() not in _NATIONAL_COPY_DATASETS:
+        return files
+
     wanted = {s.upper() for s in ([state] if isinstance(state, str) else state)}
 
     covered: dict[int | None, set[str]] = {}
@@ -800,10 +805,7 @@ class PySUS:
 
             # After the client filter: a DadosGov-only query has no state
             # files, and must keep returning the national one.
-            if state and ds.name.lower() in _NATIONAL_COPY_DATASETS:
-                ds_files = _drop_national_copies(ds_files, state)
-
-            files.extend(ds_files)
+            files.extend(_drop_national_copies(ds.name, ds_files, state))
 
         if not as_dataframe:
             return files
