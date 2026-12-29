@@ -106,6 +106,23 @@ def test_sim_formatter_cid9(mock_client):
     assert result["year"] == 1996
 
 
+@pytest.mark.parametrize(
+    ("filename", "group", "state", "year"),
+    [
+        ("DORAC80.DBC", "DOR", "AC", 1980),
+        ("DORBR95.dbc", "DOR", "BR", 1995),
+        # CID-10 names must not be read as CID-9 ones.
+        ("DORJ2022.dbc", "DO", "RJ", 2022),
+        ("DORS1996.DBC", "DO", "RS", 1996),
+    ],
+)
+def test_sim_formatter_server_names(mock_client, filename, group, state, year):
+    result = SIM(client=mock_client).formatter(filename)
+    assert result["group"]["name"] == group
+    assert result["state"] == state
+    assert result["year"] == year
+
+
 def test_sim_formatter_exception(mock_client):
     db = SIM(client=mock_client)
     result = db.formatter("A")
