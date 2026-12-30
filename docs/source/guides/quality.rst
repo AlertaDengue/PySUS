@@ -105,8 +105,10 @@ Validate data against expected rules:
 
 Built-in validation rules:
 
-- **Age columns** (``IDADE``, ``NU_IDADE_N``): values 0-120
-- **Date columns** (``DT_*``): ``YYYYMMDD`` format, reasonable range
+- **Age columns** (``IDADE``, ``NU_IDADE_N``, ``IDADE_N``): 0-120 years;
+  SINAN codes such as ``4018`` (18 years) are accepted in ``NU_IDADE_N``
+  and ``IDADE_N``
+- **Date columns** (``DT_*``): ``YYYYMMDD`` strings or parsed dates
 - **Categorical columns** (``CS_*``): values in expected set
 
 ``validate_data`` returns a list of :class:`~pysus.api.quality.validation.ValidationResult`
