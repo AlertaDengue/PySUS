@@ -1,6 +1,10 @@
 """Tests for pysus.api.quality module."""
 
+import datetime
+
 import pandas as pd
+import pytest
+from pysus.api.extensions import Parquet
 from pysus.api.quality import (
     column_stats,
     missing_values,
@@ -69,6 +73,63 @@ class TestValidateData:
         date_results = [r for r in results if r.column == "DT_NOTIFIC"]
         assert len(date_results) == 1
         assert not date_results[0].passed
+
+    @pytest.mark.parametrize("col", ["NU_IDADE_N", "IDADE_N"])
+    @pytest.mark.parametrize("dtype", ["str", "int64"])
+    def test_sinan_coded_age_is_valid(self, col, dtype):
+        # 18 years, 120 years, 6 months, 10 days, 5 hours
+        codes = pd.Series([4018, 4120, 3006, 2010, 1005]).astype(dtype)
+        (result,) = validate_data(pd.DataFrame({col: codes}))
+        assert result.rule == "age_range"
+        assert result.passed
+
+    def test_sinan_invalid_coded_age_fails(self):
+        # 121 years, unknown units, no unit, negative; the last one is valid
+        codes = ["4121", "5001", "9999", "0999", "-1", "4018"]
+        (result,) = validate_data(pd.DataFrame({"NU_IDADE_N": codes}))
+        assert not result.passed
+        assert result.failed_count == 5
+
+    def test_sinan_age_already_in_years(self):
+        df = pd.DataFrame({"NU_IDADE_N": [0, 18, 120, None]})
+        (result,) = validate_data(df)
+        assert result.passed
+
+    def test_idade_is_not_read_as_sinan_code(self):
+        (result,) = validate_data(pd.DataFrame({"IDADE": [4018, 18]}))
+        assert result.failed_count == 1
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [datetime.date(2024, 1, 15), None],
+            [datetime.datetime(2024, 1, 15, 10, 30), None],
+            pd.to_datetime(["2024-01-15", "2024-01-16"]),
+        ],
+    )
+    def test_parsed_dates_are_valid(self, values):
+        (result,) = validate_data(pd.DataFrame({"DT_NOTIFIC": values}))
+        assert result.passed
+        assert result.failed_count == 0
+
+    def test_unparsed_values_still_fail_among_dates(self):
+        values = [datetime.date(2024, 1, 15), "20240116", "2024-01-17", "x"]
+        (result,) = validate_data(pd.DataFrame({"DT_NOTIFIC": values}))
+        assert result.failed_count == 2
+
+    @pytest.mark.asyncio
+    async def test_loaded_sinan_file(self, tmp_path):
+        path = tmp_path / "sinan.parquet"
+        pd.DataFrame(
+            {
+                "DT_NOTIFIC": ["20240115", "invalid"],
+                "NU_IDADE_N": ["4018", "4999"],
+            }
+        ).to_parquet(path)
+        df = await Parquet(path=path).load()
+        results = {r.column: r.failed_count for r in validate_data(df)}
+        # Only the unparsed date and the 999-year age are reported
+        assert results == {"DT_NOTIFIC": 1, "NU_IDADE_N": 1}
 
     def test_custom_rules(self):
         df = pd.DataFrame({"VALOR": [10, 20, 300, 400]})

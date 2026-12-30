@@ -17,9 +17,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import pandas as pd
+
+# SINAN age columns: first digit is the unit (1 hour, 2 day, 3 month, 4 year),
+# last three digits are the value, e.g. 4018 = 18 years, 3006 = 6 months.
+_SINAN_AGE_COLUMNS = ("NU_IDADE_N", "IDADE_N")
 
 
 @dataclass
@@ -57,8 +62,11 @@ def validate_data(
     """Validate DataFrame against built-in and custom rules.
 
     Built-in rules:
-    - Age columns (``IDADE``, ``NU_IDADE_N``): 0-120
-    - Date columns (``DT_*``): YYYYMMDD format, reasonable range
+
+    - Age columns (``IDADE``, ``NU_IDADE_N``, ``IDADE_N``): 0-120 years.
+      SINAN codes (e.g. ``4018`` = 18 years) are accepted in
+      ``NU_IDADE_N`` and ``IDADE_N``
+    - Date columns (``DT_*``): YYYYMMDD strings or parsed dates
     - Categorical columns (``CS_*``): values in expected set
 
     Parameters
@@ -81,7 +89,7 @@ def validate_data(
         if col.startswith("DT_"):
             results.append(_validate_date(df, col))
 
-        if col in ("IDADE", "NU_IDADE_N", "IDADE_N"):
+        if col == "IDADE" or col in _SINAN_AGE_COLUMNS:
             results.append(_validate_age(df, col))
 
         if col.startswith("CS_"):
@@ -99,10 +107,14 @@ def validate_data(
 
 
 def _validate_age(df: pd.DataFrame, col: str) -> ValidationResult:
-    """Validate age column (0-120)."""
+    """Validate age column (0-120 years, plain or SINAN-coded)."""
     series = pd.to_numeric(df[col], errors="coerce")
     non_null = series.dropna()
-    invalid = non_null[(non_null < 0) | (non_null > 120)]
+    valid = non_null.between(0, 120)
+    if col in _SINAN_AGE_COLUMNS:
+        # 1000-3999 are hours, days or months, always under 120 years
+        valid |= non_null.between(1000, 4120)
+    invalid = non_null[~valid]
     failed_count = len(invalid)
 
     total = len(df)
@@ -119,7 +131,7 @@ def _validate_age(df: pd.DataFrame, col: str) -> ValidationResult:
 
 
 def _validate_date(df: pd.DataFrame, col: str) -> ValidationResult:
-    """Validate date column format (YYYYMMDD)."""
+    """Validate date column (YYYYMMDD strings or parsed dates)."""
     series = df[col].dropna()
     if len(series) == 0:
         return ValidationResult(
@@ -132,8 +144,10 @@ def _validate_date(df: pd.DataFrame, col: str) -> ValidationResult:
         )
 
     pattern = re.compile(r"^\d{8}$")
-    invalid_mask = ~series.astype(str).str.match(pattern)
-    failed_count = int(invalid_mask.sum())
+    # date also covers datetime and pd.Timestamp
+    is_date = series.map(lambda value: isinstance(value, date)).astype(bool)
+    is_valid = is_date | series.astype(str).str.match(pattern)
+    failed_count = int((~is_valid).sum())
 
     total = len(df)
     failed_pct = failed_count / total if total > 0 else 0.0
@@ -144,7 +158,7 @@ def _validate_date(df: pd.DataFrame, col: str) -> ValidationResult:
         passed=failed_count == 0,
         failed_count=failed_count,
         failed_pct=round(failed_pct, 4),
-        details=f"Expected YYYYMMDD format, found {failed_count} invalid",
+        details=f"Expected YYYYMMDD or a date, found {failed_count} invalid",
     )
 
 
