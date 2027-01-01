@@ -30,7 +30,13 @@ from sqlalchemy.pool import NullPool
 from .dadosgov import DadosGovClient
 from .ducklake.client import DuckLake
 from .ducklake.models import File
-from .errors import ConnectionError, DownloadError, FormatError, ValidationError
+from .errors import (
+    ConnectionError,
+    DownloadError,
+    FormatError,
+    ValidationError,
+    warn,
+)
 from .extensions import Parquet
 from .ftp import FTPClient
 from .models import BaseLocalFile, BaseRemoteFile
@@ -54,7 +60,7 @@ def _drop_national_copies(
 
     Only SIM and SINASC are affected.  A national file is kept when any
     requested state has no file of its own for that year, so it still works
-    as a fallback.
+    as a fallback.  It is not filtered by state, so a warning says so.
     """
     if not state or dataset.lower() not in _NATIONAL_COPY_DATASETS:
         return files
@@ -66,11 +72,30 @@ def _drop_national_copies(
         if f.record.state:
             covered.setdefault(f.record.year, set()).add(f.record.state.upper())
 
-    return [
+    kept = [
         f
         for f in files
         if f.record.state or not wanted <= covered.get(f.record.year, set())
     ]
+
+    gaps: dict[str, set[str]] = {}
+    for f in kept:
+        if not f.record.state:
+            missing = sorted(wanted - covered.get(f.record.year, set()))
+            years = gaps.setdefault(", ".join(missing), set())
+            years.add(str(f.record.year or "no year"))
+    if gaps:
+        found = "; ".join(
+            f"{states} ({', '.join(sorted(years))})"
+            for states, years in gaps.items()
+        )
+        warn(
+            f"{dataset.upper()}: this query found no state file for {found}, "
+            "so it includes national files. They have the rows of every "
+            "state, and can repeat those of state files or of each other."
+        )
+
+    return kept
 
 
 def _run_sync(coro):  # type: ignore[no-untyped-def]

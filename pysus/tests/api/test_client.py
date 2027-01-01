@@ -621,6 +621,93 @@ class TestPySUSQuery:
 
         await client.__aexit__(None, None, None)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("state", "year", "rows", "gaps"),
+        [
+            (["AC", "SP"], 2022, ["AC1", "SP1"], None),
+            # RJ exists only in the national file, which is not filtered.
+            (["ac", "RJ"], 2022, ["AC1", "AC1", "RJ1", "SP1"], "RJ (2022)"),
+            ("RJ", 2022, ["AC1", "RJ1", "SP1"], "RJ (2022)"),
+            # One warning for all the years, and 2026 has no state file.
+            (
+                ["AC", "RJ"],
+                [2022, 2026],
+                ["AC1", "AC1", "AC2", "RJ1", "RJ2", "SP1"],
+                "RJ (2022); AC, RJ (2026)",
+            ),
+        ],
+    )
+    async def test_query_warns_about_the_rows_of_a_national_file(
+        self, test_db_path, tmp_path, state, year, rows, gaps
+    ):
+        import warnings
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        import pandas as pd
+        from pysus.api.ducklake.client import DuckLake
+        from pysus.api.errors import PySUSWarning
+
+        content = {
+            ("AC", 2022): ["AC1"],
+            ("SP", 2022): ["SP1"],
+            (None, 2022): ["AC1", "RJ1", "SP1"],
+            (None, 2026): ["AC2", "RJ2"],
+        }
+        files = []
+        for (file_state, file_year), records in content.items():
+            path = tmp_path / f"{file_state or 'BR'}{file_year}.parquet"
+            pd.DataFrame({"record": records}).to_parquet(path)
+            files.append(
+                SimpleNamespace(
+                    path=path,
+                    record=SimpleNamespace(state=file_state, year=file_year),
+                )
+            )
+
+        async def query(state, year, **kwargs):
+            states = [state] if isinstance(state, str) else state
+            states = [s.upper() for s in states]
+            years = year if isinstance(year, list) else [year]
+            return [
+                f
+                for f in files
+                if f.record.state in (*states, None) and f.record.year in years
+            ]
+
+        ds = MagicMock()
+        ds.name = "sim"
+        ds.query = query
+
+        client = PySUS(db_path=test_db_path)
+        client._ducklake = MagicMock(spec=DuckLake)
+        client._ducklake.datasets = AsyncMock(return_value=[ds])
+        client._attach_client_catalog = MagicMock()
+        client.download_to_parquet = AsyncMock(side_effect=lambda f: f)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            df = await client.query(
+                dataset="sim", state=state, year=year, as_dataframe=True
+            )
+
+        assert sorted(df["record"]) == rows
+        messages = [
+            str(w.message)
+            for w in caught
+            if issubclass(w.category, PySUSWarning)
+        ]
+        if gaps is None:
+            assert messages == []
+        else:
+            assert len(messages) == 1
+            assert f"SIM: this query found no state file for {gaps}, so" in (
+                messages[0]
+            )
+
+        await client.__aexit__(None, None, None)
+
 
 class TestDownload:
     @pytest.mark.asyncio
