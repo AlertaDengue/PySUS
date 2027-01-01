@@ -112,6 +112,24 @@ def show(
     typer.echo(f"Description: {target.description}")
 
 
+def _destinations(files, out_dir):
+    """Give each file its own path inside *out_dir*.
+
+    Files keep their name.  Files that share one, such as the FTP and the
+    DadosGov ``ZIKABR25.parquet``, go to their catalog folders instead, so
+    that none overwrites another.
+    """
+    from collections import Counter
+    from pathlib import PurePosixPath
+
+    paths = [PurePosixPath(str(f.path).replace("\\", "/")) for f in files]
+    # Some filesystems do not tell upper from lower case.
+    names = Counter(p.name.lower() for p in paths)
+    return [
+        out_dir / (p.name if names[p.name.lower()] == 1 else p) for p in paths
+    ]
+
+
 @app.command()
 def download(
     slug: str = typer.Argument(..., help="Dataset slug"),  # noqa: B008
@@ -123,7 +141,9 @@ def download(
     ),
 ):
     """Download files from a DuckLake dataset."""
+    import os
     import pathlib
+    from uuid import uuid4
 
     from pysus import CACHEPATH
     from pysus.api.client import _drop_national_copies, _run_sync
@@ -151,9 +171,16 @@ def download(
             raise typer.Exit(code=0)
 
         typer.echo(f"Downloading {len(files)} file(s) to {out_dir}...")
-        for f in files:
-            typer.echo(f"  {f.path}")
-            await dl.download(f, out_dir / f.path.name)
+        for f, dest in zip(files, _destinations(files, out_dir)):
+            typer.echo(f"  {f.path} -> {dest.relative_to(out_dir)}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            # A failed download must not touch a file that is already there.
+            tmp = dest.with_name(f".{uuid4().hex}.tmp")
+            try:
+                await dl.download(f, tmp)
+                os.replace(tmp, dest)
+            finally:
+                tmp.unlink(missing_ok=True)
 
         typer.echo(f"\nDone. Files saved to {out_dir}")
 

@@ -1,11 +1,14 @@
 """Tests for pysus.cli.ducklake CLI commands (Phase 2.3)."""
 
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, create_autospec, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
+import httpx
 import pytest
 from pysus.api.ducklake.client import DuckLake
+from pysus.api.ducklake.functional import download_http
 from pysus.cli import app
 from typer.testing import CliRunner
 
@@ -71,6 +74,11 @@ class TestDuckLakeShow:
         assert "not found" in result.output
 
 
+async def _write_path(file, output):
+    """Stand in for a download: the content is the remote path."""
+    output.write_text(file.path.as_posix())
+
+
 class TestDuckLakeDownload:
     @pytest.mark.parametrize(
         ("slug", "options", "expected"),
@@ -109,6 +117,7 @@ class TestDuckLakeDownload:
         # autospec checks the arguments of connect, close and download too.
         client = create_autospec(DuckLake, instance=True)
         client.datasets.return_value = [ds]
+        client.download.side_effect = _write_path
         mock_client.return_value = client
 
         result = runner.invoke(
@@ -117,6 +126,116 @@ class TestDuckLakeDownload:
         )
 
         assert result.exit_code == 0, result.output
-        assert [c.args[1] for c in client.download.call_args_list] == [
-            tmp_path / f"{name}.parquet" for name in expected
+        assert sorted(f.name for f in tmp_path.iterdir()) == [
+            f"{name}.parquet" for name in expected
         ]
+
+    @patch("pysus.cli.ducklake._get_ducklake")
+    def test_download_keeps_files_that_share_a_name(
+        self, mock_client, tmp_path
+    ):
+        # As in the catalog: two sources publish a ZIKABR25.parquet.
+        folder = "public/data/{}/sinan/ZIKA/{}/_/BR"
+        ftp = f"{folder.format('ftp', 2025)}/ZIKABR25.parquet"
+        dadosgov = f"{folder.format('dadosgov', 2025)}/zikabr25.parquet"
+        single = f"{folder.format('ftp', 2024)}/ZIKABR24.parquet"
+
+        async def query(**kwargs):
+            return [
+                SimpleNamespace(
+                    path=Path(path),
+                    record=SimpleNamespace(state=None, year=2025),
+                )
+                for path in (ftp, dadosgov, single)
+            ]
+
+        ds = MagicMock(spec=["name", "query"])
+        ds.name = "sinan"
+        ds.query = query
+        client = create_autospec(DuckLake, instance=True)
+        client.datasets.return_value = [ds]
+        client.download.side_effect = _write_path
+        mock_client.return_value = client
+
+        result = runner.invoke(
+            app, ["ducklake", "download", "sinan", "-o", str(tmp_path)]
+        )
+
+        assert result.exit_code == 0, result.output
+        saved = {
+            f.relative_to(tmp_path).as_posix(): f.read_text()
+            for f in tmp_path.rglob("*")
+            if f.is_file()
+        }
+        assert saved == {
+            ftp: ftp,
+            dadosgov: dadosgov,
+            "ZIKABR24.parquet": single,
+        }
+
+    @pytest.mark.parametrize(
+        ("outcome", "content"),
+        [
+            ("refused", b"old"),
+            ("cut short", b"old"),
+            ("timeout", b"old"),
+            ("complete", b"new"),
+        ],
+    )
+    @patch("pysus.cli.ducklake._get_ducklake")
+    def test_download_replaces_a_file_only_when_complete(
+        self, mock_client, tmp_path, outcome, content
+    ):
+        class CutShort(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"ne"
+                if outcome == "timeout":
+                    raise httpx.ReadTimeout("no answer")
+                raise httpx.ReadError("connection lost")
+
+        def answer(request):
+            if request.method == "HEAD" or outcome == "complete":
+                return httpx.Response(200, content=b"new")
+            if outcome == "refused":
+                return httpx.Response(500)
+            return httpx.Response(200, stream=CutShort())
+
+        outputs = []
+
+        async def download(file, output):
+            outputs.append(output)
+            await download_http(file.path, output)
+
+        ds = MagicMock(spec=["name", "query"])
+        ds.name = "sim"
+        ds.query = AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    path=Path("public/data/AC22.parquet"),
+                    record=SimpleNamespace(state="AC", year=2022),
+                )
+            ]
+        )
+        client = create_autospec(DuckLake, instance=True)
+        client.datasets.return_value = [ds]
+        client.download.side_effect = download
+        mock_client.return_value = client
+
+        dest = tmp_path / "AC22.parquet"
+        dest.write_bytes(b"old")
+        http = partial(httpx.AsyncClient, transport=httpx.MockTransport(answer))
+        functional = "pysus.api.ducklake.functional"
+        with (
+            patch(f"{functional}.httpx.AsyncClient", http),
+            patch(f"{functional}.sleep", new_callable=AsyncMock),
+        ):
+            result = runner.invoke(
+                app, ["ducklake", "download", "sim", "-o", str(tmp_path)]
+            )
+
+        assert (result.exit_code == 0) == (outcome == "complete")
+        assert dest.read_bytes() == content
+        # A rename is only safe inside one folder.
+        assert [o.parent for o in outputs] == [tmp_path]
+        # No temporary file is left behind.
+        assert list(tmp_path.iterdir()) == [dest]
