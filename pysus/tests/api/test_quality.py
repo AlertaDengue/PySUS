@@ -1,6 +1,9 @@
 """Tests for pysus.api.quality module."""
 
+import datetime
+
 import pandas as pd
+import pytest
 from pysus.api.quality import (
     column_stats,
     missing_values,
@@ -125,6 +128,33 @@ class TestQualityScore:
         assert "total_rows" in result.details
         assert "total_columns" in result.details
         assert "completeness_by_column" in result.details
+
+    @pytest.mark.parametrize("dtype", ["object", "string"])
+    def test_blank_text_is_invalid(self, dtype):
+        codes = pd.Series(["10", "", "   ", None], dtype=dtype)
+        result = quality_score(pd.DataFrame({"CLASSI_FIN": codes}))
+        assert result.validity == pytest.approx(33.33)
+        assert result.details["validity_by_column"] == {
+            "CLASSI_FIN": pytest.approx(0.3333)
+        }
+
+    @pytest.mark.parametrize(
+        "dates",
+        [
+            [datetime.date(2024, 1, 1), None],
+            pd.to_datetime(["2024-01-01", None]),
+        ],
+    )
+    def test_parsed_dates(self, dates):
+        result = quality_score(pd.DataFrame({"DT_NOTIFIC": dates}))
+        assert result.validity == 100.0
+        assert result.consistency == 100.0
+
+    def test_unparsed_text_among_dates(self):
+        values = [datetime.date(2024, 1, 1), "20240102", "01/2024", ""]
+        result = quality_score(pd.DataFrame({"DT_NOTIFIC": values}))
+        assert result.validity == 75.0
+        assert result.consistency == 50.0
 
 
 class TestProfileReport:

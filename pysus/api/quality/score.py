@@ -14,6 +14,7 @@ Usage::
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -109,18 +110,7 @@ def _calculate_validity(
 
     valid_counts = []
     for col in df.columns:
-        series = df[col]
-        non_null = series.dropna()
-        if len(non_null) == 0:
-            valid_counts.append(1.0)
-            continue
-
-        # Basic validity: non-null values that aren't just whitespace
-        if series.dtype == "object":
-            valid = non_null.str.strip().str.len() > 0
-            valid_counts.append(valid.mean())
-        else:
-            valid_counts.append(1.0)
+        valid_counts.append(_valid_share(df[col]))
 
     return (
         float(sum(valid_counts) / len(valid_counts) * 100)
@@ -146,8 +136,12 @@ def _calculate_consistency(df: pd.DataFrame) -> float:
             import re
 
             pattern = re.compile(r"^\d{8}$")
-            matches = series.astype(str).str.match(pattern).mean()
-            scores.append(float(matches))
+            # load() parses some DT_ columns; date also covers Timestamp
+            is_date = series.map(lambda value: isinstance(value, date))
+            matches = is_date.astype(bool) | series.astype(str).str.match(
+                pattern
+            )
+            scores.append(float(matches.mean()))
         else:
             scores.append(1.0)
 
@@ -161,13 +155,25 @@ def _validity_by_column(
     """Calculate validity percentage per column."""
     result: dict[str, float] = {}
     for col in df.columns:
-        series = df[col]
-        non_null = series.dropna()
-        if len(non_null) == 0:
-            result[col] = 1.0
-        elif series.dtype == "object":
-            valid = non_null.str.strip().str.len() > 0
-            result[col] = round(float(valid.mean()), 4)
-        else:
-            result[col] = 1.0
+        result[col] = round(_valid_share(df[col]), 4)
     return result
+
+
+def _valid_share(series: pd.Series) -> float:
+    """Return the share of non-null values that are not blank text.
+
+    ``load()`` returns text as the ``string`` dtype and parsed dates as
+    ``object`` columns of ``date``, so text is recognised by value and not by
+    dtype.
+    """
+    non_null = series.dropna()
+    if len(non_null) == 0 or not (
+        pd.api.types.is_object_dtype(series)
+        or pd.api.types.is_string_dtype(series)
+    ):
+        return 1.0
+
+    blank = non_null.map(
+        lambda value: isinstance(value, str) and not value.strip()
+    )
+    return 1.0 - float(blank.astype(bool).mean())
