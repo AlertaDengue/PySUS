@@ -29,7 +29,14 @@ from sqlalchemy.pool import NullPool
 
 from .dadosgov import DadosGovClient
 from .ducklake.client import DuckLake
-from .errors import ConnectionError, DownloadError, FormatError, ValidationError
+from .ducklake.models import File
+from .errors import (
+    ConnectionError,
+    DownloadError,
+    FormatError,
+    ValidationError,
+    warn,
+)
 from .extensions import Parquet
 from .ftp import FTPClient
 from .models import BaseLocalFile, BaseRemoteFile
@@ -37,6 +44,58 @@ from .saude import SaudeClient
 
 if TYPE_CHECKING:  # pragma: no cover
     from duckdb import DuckDBPyConnection
+
+
+# Datasets whose national files (``state`` is NULL in the catalog) repeat the
+# records of the per-state files, so returning both counts them twice.
+_NATIONAL_COPY_DATASETS = frozenset({"sim", "sinasc"})
+
+
+def _drop_national_copies(
+    dataset: str,
+    files: list[File],
+    state: str | list[str] | None,
+) -> list[File]:
+    """Drop national files already covered by the requested states' files.
+
+    Only SIM and SINASC are affected.  A national file is kept when any
+    requested state has no file of its own for that year, so it still works
+    as a fallback.  It is not filtered by state, so a warning says so.
+    """
+    if not state or dataset.lower() not in _NATIONAL_COPY_DATASETS:
+        return files
+
+    wanted = {s.upper() for s in ([state] if isinstance(state, str) else state)}
+
+    covered: dict[int | None, set[str]] = {}
+    for f in files:
+        if f.record.state:
+            covered.setdefault(f.record.year, set()).add(f.record.state.upper())
+
+    kept = [
+        f
+        for f in files
+        if f.record.state or not wanted <= covered.get(f.record.year, set())
+    ]
+
+    gaps: dict[str, set[str]] = {}
+    for f in kept:
+        if not f.record.state:
+            missing = sorted(wanted - covered.get(f.record.year, set()))
+            years = gaps.setdefault(", ".join(missing), set())
+            years.add(str(f.record.year or "no year"))
+    if gaps:
+        found = "; ".join(
+            f"{states} ({', '.join(sorted(years))})"
+            for states, years in gaps.items()
+        )
+        warn(
+            f"{dataset.upper()}: this query found no state file for {found}, "
+            "so it includes national files. They have the rows of every "
+            "state, and can repeat those of state files or of each other."
+        )
+
+    return kept
 
 
 def _run_sync(coro):  # type: ignore[no-untyped-def]
@@ -704,7 +763,10 @@ class PySUS:
         group : str or list of str, optional
             Group name pattern(s) to filter by (case-insensitive ILIKE).
         state : str or list of str, optional
-            Two-letter state code(s) to filter by.
+            Two-letter state code(s) to filter by.  National files are also
+            returned, except in SIM and SINASC when every requested state
+            has its own file for the year, because there they repeat the
+            same records.
         year : int or list of int, optional
             Year(s) to filter by.
         month : int or list of int, optional
@@ -757,15 +819,18 @@ class PySUS:
                 year=year,
                 month=month,
             )
-            files.extend(ds_files)
 
-        if client:
-            prefix = f"public/data/{client.lower()}/"
-            files = [
-                f
-                for f in files
-                if str(f.path).replace("\\", "/").startswith(prefix)
-            ]
+            if client:
+                prefix = f"public/data/{client.lower()}/"
+                ds_files = [
+                    f
+                    for f in ds_files
+                    if str(f.path).replace("\\", "/").startswith(prefix)
+                ]
+
+            # After the client filter: a DadosGov-only query has no state
+            # files, and must keep returning the national one.
+            files.extend(_drop_national_copies(ds.name, ds_files, state))
 
         if not as_dataframe:
             return files
